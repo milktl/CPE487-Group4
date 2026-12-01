@@ -37,6 +37,7 @@ flowchart TD
 
 - **Board state:** Store ship locations and the result of each attack for both boards. Grid dimensions and storage representation are TBD.
 - **Turn control:** Track whose turn it is, accept valid attacks, update the board state, and detect the end of the game.
+- **Firing control (Moore FSM):** Use a Moore finite-state machine to control the player's firing action. The fire command is asserted based on the FSM's current state, rather than directly from a raw button press. A dedicated firing state can produce a controlled one-cycle fire event; the exact states, transitions, and input behavior will be documented once the controls are finalized.
 - **Computer opponent:** Select untried attack locations. Difficulty is planned to tune the number of attempts before a hit; after a hit, the opponent is intended to search neighboring cells for the rest of the ship.
 - **Display and input:** The hardware used to show the boards and collect player actions has not yet been selected. Document the final display, control scheme, and any required attachments here.
 
