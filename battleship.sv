@@ -204,7 +204,7 @@ module battleship #(
             end
 
             PLAYER_TURN: begin
-                // aim with the arrows, fire with the centre button
+                // aim with the arrows, fire with the center button
                 if (fire_press) begin
                     if (!player_shots[sel_idx]) begin
                         nx_player_shots[sel_idx] = 1'b1;
