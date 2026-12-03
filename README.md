@@ -1,93 +1,125 @@
 # CPE487-Group4
 Battleship on the Nexys A7
 
-> **Project status:** In development. Grid dimensions, display, controls, computer difficulty settings, and board I/O are still being decided. Update this README as those decisions and the implementation are finalized.
+A single-player Battleship game written in SystemVerilog for the CPE 487 final project. You play against the computer on a Nexys A7-100T. The boards are shown on a VGA monitor, you aim and fire with the board's push buttons, and the seven-segment display shows each side's hit count.
 
 ## Project Overview
 
-This project is a Battleship game written in SystemVerilog for the CPE 487 final project. The player will compete against a computer opponent. The game is intended to track the ships and guesses for both sides, show the current game state, and declare a winner when the rules for victory are met.
+The screen shows two 8 x 8 boards. The **left board is your fleet** (gray ships) with the computer's shots marked on it. The **right board is the enemy's waters**, where your shots are marked and the computer's ships stay hidden until the game is over. A red cell is a hit, a white dot is a miss. Under each board a row of 12 squares fills in red as hits are scored.
 
-The final grid size, ship lineup, display method, and player input method have not yet been selected. The design and instructions below are therefore a planning outline, not a claim that the game is already implemented or verified on hardware.
+Each side has the same fleet size: four ships of length 4, 3, 3 and 2, for 12 ship cells. Your fleet is fixed. The computer's fleet is one of four preset layouts, chosen at random when the game starts. The game ends when all 12 cells of one fleet have been hit.
 
-## Expected Gameplay
+## Gameplay and Controls
 
-1. The game initializes the player and computer boards and places the ships according to the placement rules selected by the team.
-2. The player selects a grid position to attack. The game reports a hit or miss and prevents an already-guessed position from being counted again.
-3. The computer selects a position on the player's board and reports its result.
-4. After a computer hit, the opponent is intended to target neighboring unguessed positions to locate the rest of that ship. The exact targeting and ship-sinking rules will be finalized with the implementation.
-5. A selectable computer difficulty is planned to control how many guesses the computer typically needs before its first successful hit. The specific settings and logic remain to be documented after they are defined and tested.
-6. The game ends when a player's fleet is sunk, and displays the outcome.
+| Control | Action |
+| --- | --- |
+| Center button (BTNC) | Start the game, fire at the cell under the cursor, or play again after a win/loss |
+| Up / Down / Left / Right buttons | Move the aiming cursor (yellow box) on the enemy board |
+| CPU RESET button | Reset the game at any time |
 
-## Planned System Design
+The bar along the top of the screen shows the game state (there is no text on screen):
 
-The design is expected to separate the game rules from the display and physical controls. The diagram below is a conceptual starting point; revise module names and connections to match the final SystemVerilog design.
+| Bar color | Meaning |
+| --- | --- |
+| Yellow | Waiting to start, press the center button |
+| Green | Your turn |
+| Orange | Computer's turn |
+| Cyan | You win |
+| Red | You lose |
+
+Other outputs: LED0 is on during your turn, LED1 is on during the computer's turn, and the seven-segment display shows `A<your hits> b<computer hits>` in hex (for example `A3b5`).
+
+Firing at a cell you have already shot at is ignored, so you cannot waste a turn. The computer picks a random cell it has not fired at yet, after a short pause (about 0.7 s) so you can see the result of your own shot.
+
+## System Design
 
 ```mermaid
 flowchart TD
-    Controls["Player controls — TBD"] --> Input["Input handling"]
-    Input --> Game["Game control and turn state"]
-    Game <--> Boards["Player and computer board state"]
-    Game <--> CPU["Computer opponent and difficulty"]
-    Game --> Display["Game display — TBD"]
-    Display --> Output["Nexys A7 output — TBD"]
-    Clock["Clock and reset"] --> Game
+    Buttons["Buttons (synchronize + edge detect)"] --> FSM["battleship.sv: game FSM"]
+    Clock["100 MHz clock"] --> Timing["Game clock, pixel clock, LFSR"]
+    Timing --> FSM
+    FSM --> Boards["Shot registers, cursor, fleet select"]
+    Boards --> Draw["board_draw.sv: pixel colors"]
+    Sync["vga_sync.sv: 640x480 timing"] --> Draw
+    Draw --> VGA["VGA output"]
+    Sync --> VGA
+    Boards --> Seg["leddec16.sv: 7-seg driver"]
 ```
 
-### Planned logic
+### State machine (Moore)
 
-- **Board state:** Store ship locations and the result of each attack for both boards. Grid dimensions and storage representation are TBD.
-- **Turn control:** Track whose turn it is, accept valid attacks, update the board state, and detect the end of the game.
-- **Firing control (Moore FSM):** Use a Moore finite-state machine to control the player's firing action. The fire command is asserted based on the FSM's current state, rather than directly from a raw button press. A dedicated firing state can produce a controlled one-cycle fire event; the exact states, transitions, and input behavior will be documented once the controls are finalized.
-- **Computer opponent:** Select untried attack locations. Difficulty is planned to tune the number of attempts before a hit; after a hit, the opponent is intended to search neighboring cells for the rest of the ship.
-- **Display and input:** The hardware used to show the boards and collect player actions has not yet been selected. Document the final display, control scheme, and any required attachments here.
+The game is a Moore finite-state machine with six states. Outputs (bar color, LEDs, cursor display) depend only on the present state; the button inputs only decide the next state.
 
-## Hardware and Board I/O
+| State | What happens | Next state |
+| --- | --- | --- |
+| `START` | Waiting for fire. On fire, a random computer fleet is selected from a free-running LFSR. | `PLAYER_TURN` |
+| `PLAYER_TURN` | Arrow buttons move the cursor. Fire records the shot (ignored if already shot). | `WIN` if all 12 enemy cells are hit, otherwise `CPU_THINK` |
+| `CPU_THINK` | Counts down a short delay. | `CPU_FIRE` |
+| `CPU_FIRE` | Uses the LFSR as a target cell. If it was already shot, retries on the next game clock. | `LOSE` if all 12 of your cells are hit, otherwise `PLAYER_TURN` |
+| `WIN` / `LOSE` | Shows the result and reveals the enemy fleet. Fire clears the boards. | `START` |
 
-The target board and I/O mapping must be confirmed by the team before implementation. Fill this table from the final top-level SystemVerilog ports and the project's `.xdc` constraints file.
+The code follows the same structure used in the Lab 4 `hexcalc`: a clocked process updates the present state and registers, and a combinational process computes the next state and next register values with default assignments at the top.
 
-| Signal or device | Direction | Purpose | Nexys pin / constraint |
-| --- | --- | --- | --- |
-| Clock | Input | Drives synchronous game logic | TBD |
-| Reset | Input | Returns the game to its initial state | TBD |
-| Player controls | Input | Selects an attack and/or game options | TBD |
-| Difficulty selection | Input | Selects a computer difficulty, if implemented as a physical control | TBD |
-| Game display | Output | Shows boards, guesses, hits, misses, and game status | TBD |
-| Status indicators | Output | Optional hit/miss, turn, or win/loss indicators | TBD |
+### Board representation
 
-The final design should identify which Nexys A7 switches, buttons, LEDs, seven-segment displays, VGA signals, or other attachments are actually used. Do not leave unused or speculative signals in the final I/O description.
+Each fleet and each set of shots is a 64-bit mask, where bit number = `row*8 + col`. A shot is a hit if the same bit is set in the other side's fleet mask. A side has won when `(shots & ships) == ships`. Hit counts are the number of bits set in `shots & ships`.
+
+### Timing
+
+- The state machine and button sampling run on a game clock of about 95 Hz (100 MHz divided by 2^20), implemented as a clock enable rather than a derived clock. Sampling buttons this slowly also removes switch bounce.
+- Button inputs go through a two-stage synchronizer, then a press is detected as a rising edge between two game clock samples.
+- The VGA pixel clock (25 MHz) is a one-in-four clock enable on the 100 MHz clock, so no Vivado clock IP is needed.
+- A 16-bit LFSR runs on every clock. It is sampled at the moment you press fire to choose the computer's layout, and by the computer to choose its target cell.
 
 ## Repository Contents
 
-Update this list as files are added to the repository.
-
 | Path | Description |
 | --- | --- |
-| `README.md` | Project description, design notes, setup, and implementation summary |
-| `*.sv` | SystemVerilog source files — filenames and module responsibilities TBD |
-| `*.xdc` | Nexys A7 pin constraints — filename and mappings TBD |
-| `images/` or `media/` | Project screenshots, diagrams, and/or demonstration video — location TBD |
+| `battleship.sv` | Top-level module: game FSM, fleets, shot registers, button handling, timing, and wiring of all other modules |
+| `vga_sync.sv` | 640 x 480 @ 60 Hz VGA timing generator (pixel position, hsync, vsync, visible area) |
+| `board_draw.sv` | Combinational pixel color logic: draws the status bar, both boards, ships, hits, misses, cursor, and hit counters |
+| `leddec16.sv` | Seven-segment display driver, reused from Lab 4 (includes the leading zero suppression we added in that lab) |
+| `battleship.xdc` | Nexys A7 pin constraints for the clock, buttons, VGA, LEDs, and seven-segment display |
+| `battleship_tb.sv` | Simulation testbench (module `tb_battleship`). Add to Simulation Sources only |
+| `images/simulated_screens.png` | VGA frames captured from simulation: start screen, mid-game, and win |
+
+## Hardware and Board I/O
+
+| Signal or device | Direction | Purpose | Nexys pin / constraint |
+| --- | --- | --- | --- |
+| `clk_100MHz` | Input | Drives all synchronous logic | E3 (100 MHz) |
+| `resetn` | Input | Returns the game to START (active low) | C12 (CPU RESET) |
+| `bt_fire` | Input | Start / fire / play again | N17 (BTNC) |
+| `bt_up`, `bt_down`, `bt_left`, `bt_right` | Input | Move the aiming cursor | M18, P18, P17, M17 |
+| `vga_r[3:0]`, `vga_g[3:0]`, `vga_b[3:0]`, `vga_hs`, `vga_vs` | Output | VGA picture | VGA connector |
+| `SEG7_anode[7:0]`, `SEG7_seg[6:0]` | Output | Hit counts shown as `A<you> b<cpu>` | Seven-segment display |
+| `led[1:0]` | Output | LED0 = your turn, LED1 = computer's turn | H17, K15 |
+
+Required hardware: Nexys A7-100T board, a VGA monitor and VGA cable, and a USB cable for programming.
 
 ## Vivado Setup and Running on the Nexys A7
 
-Replace this outline with the exact steps used by the team, including the Vivado version, selected board/part, top-level module, and any required attachments.
-
-1. Create or open the Vivado RTL project for the confirmed Nexys A7 board or FPGA part.
-2. Add the project's SystemVerilog source files and set the correct top-level module.
-3. Add the project's `.xdc` constraints file and confirm that its pin assignments match the selected board I/O.
-4. Run synthesis and implementation. Resolve any reported errors and review warnings relevant to the design.
-5. Generate the bitstream.
-6. Connect the required hardware, open Hardware Manager, connect to the FPGA, and program the device.
-7. Start a new game and verify the player controls, board display, hit/miss behavior, computer turns, difficulty behavior, and win/loss condition.
-
-**Required hardware and attachments:** TBD. List the board, display or monitor, cables, adapters, speakers, Pmods, or other devices actually required.
+1. Create a Vivado RTL project for the Nexys A7-100T (part `xc7a100tcsg324-1`).
+2. Add `battleship.sv`, `vga_sync.sv`, `board_draw.sv` and `leddec16.sv` as **Design Sources**, and set **`battleship`** as the top module.
+3. Add `battleship.xdc` as a constraints file. Port names in the file must match the module ports exactly.
+4. (Optional) Add `battleship_tb.sv` under **Simulation Sources** only. If it is added as a design source Vivado may pick it as the top module and synthesis will produce an empty design.
+5. Run synthesis, implementation, and generate the bitstream.
+6. Connect a VGA monitor, open Hardware Manager, connect to the board, and program the device.
+7. Press the center button to start, aim with the arrow buttons, and fire with the center button.
 
 ## Implementation and Project Contributions
 
-Complete this section with the work the team actually performed. Explain the project architecture, important state transitions or Boolean logic, how the game state is represented, and how the player and computer actions are processed. A finite-state diagram or module-level diagram can be added here once it reflects the implemented design.
-
 ### Original work and modifications
 
-Describe whether the project was created from scratch or adapted from existing code. If any lab, tutorial, repository, or other starter code was used, identify it and credit its creator. Explain the team's own additions and modifications, such as the game logic, board representation, computer targeting behavior, difficulty control, display, or input handling. If created from scratch, summarize the design process here.
+The game logic, VGA timing, board drawing, and constraints were written by our team for this project, following the SystemVerilog style used in the course labs (`typedef enum` state machines, `always_ff` and `always_comb` blocks, and `pr_state`/`nx_state` next-state logic). `leddec16.sv` is our Lab 4 seven-segment driver reused unchanged, and the seven-segment pin lines in the constraints file come from our Lab 4 `hexcalc.xdc`.
+
+### Not implemented
+
+The computer opponent fires at random untried cells. Neighbor-targeting after a hit and selectable difficulty were considered but are not implemented. Ship placement is also preset rather than chosen by the player.
+
+### Verification
+
+`battleship_tb.sv` plays a complete game in simulation and checks that the cursor stops at the board edges, repeat shots are ignored, the computer answers every shot, a full sweep ends in a win with 12 hits, VGA sync pulses are generated, and firing after the game restarts it. The design has also been programmed onto the Nexys A7 and plays correctly on hardware.
 
 ### Team responsibilities and timeline
 
@@ -96,15 +128,12 @@ Describe whether the project was created from scratch or adapted from existing c
 | TBD | TBD |
 | TBD | TBD |
 
-Add a brief timeline of completed milestones. Include difficulties encountered and how the team addressed them.
+Add a brief timeline of completed milestones. Difficulty we ran into: the first Vivado build failed because the testbench had been added as a design source and was picked as the top module; moving it to Simulation Sources and setting `battleship` as top fixed it.
 
 ## Demonstration and Evidence
 
-Add project-specific screenshots, diagrams, or video links with captions as the design becomes functional. The final README should show the actual game running and provide context for the implemented features.
+![Simulated VGA frames](images/simulated_screens.png)
 
-<!-- Example format; replace with real project evidence:
-![Caption describing the implemented game state](images/example.png)
-**Figure 1.** Describe what the image demonstrates.
--->
+**Figure 1.** VGA frames captured from simulation: start screen (yellow bar), mid-game (green bar, cursor on the enemy board), and a win (cyan bar, enemy fleet revealed).
 
 **Demonstration video:** TBD
