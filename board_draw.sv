@@ -14,7 +14,7 @@ module board_draw (
 
     input  logic [3:0]  player_hits,   // hits you have scored
     input  logic [3:0]  cpu_hits,      // hits the computer has scored
-    input  logic [11:0] banner_rgb,    // colour of the status bar at the top
+    input  logic [11:0] banner_rgb,    // color of the status bar at the top
 
     output logic [11:0] rgb            // {red[3:0], green[3:0], blue[3:0]}
 );
@@ -82,7 +82,7 @@ module board_draw (
     assign pip_x      = pip_left ? (x[9:4] - 6'd2) : (x[9:4] - 6'd22);
 
     //------------------------------------------------------------------
-    // Pick the colour of this pixel
+    // Pick the color of this pixel
     //------------------------------------------------------------------
 
     always_comb begin
