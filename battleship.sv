@@ -19,7 +19,8 @@ module battleship #(
 
     output logic [7:0]  SEG7_anode,    // anodes of eight 7-seg displays
     output logic [6:0]  SEG7_seg,      // common segments of 7-seg displays
-    output logic [1:0]  led            // led[0] = your turn, led[1] = computer's turn
+    output logic [1:0]  led,           // led[0] = your turn, led[1] = computer's turn
+    inout  wire         AUD_PWM        // Nexys A7 mono audio output (J8)
 );
 
     //------------------------------------------------------------------
@@ -72,6 +73,8 @@ module battleship #(
     logic [63:0] cpu_ships;            // computer's fleet (selected by layout)
     logic [5:0]  sel_idx;              // cell under the cursor
     logic [3:0]  player_hits, cpu_hits;
+    logic        shot_event;
+    logic        hit_event, miss_event, win_event;
 
     logic [11:0] banner_rgb;           // status bar colour
     logic [11:0] rgb_next;             // colour of the pixel being drawn
@@ -277,6 +280,27 @@ module battleship #(
 
         endcase
     end
+
+    //------------------------------------------------------------------
+    // Sound effects
+    // fire_press can stay high until the next game tick. Gate it with tick
+    // so each accepted player shot creates exactly one short event pulse.
+    //------------------------------------------------------------------
+
+    assign shot_event = tick && (pr_state == PLAYER_TURN) && fire_press &&
+                        !player_shots[sel_idx];
+    assign win_event  = shot_event && (nx_state == WIN);
+    assign hit_event  = shot_event && cpu_ships[sel_idx] && !win_event;
+    assign miss_event = shot_event && !cpu_ships[sel_idx];
+
+    sound_player audio1 (
+        .clk          (clk_100MHz),
+        .resetn       (resetn),
+        .play_boom    (hit_event),
+        .play_winboom (win_event),
+        .play_splash  (miss_event),
+        .AUD_PWM      (AUD_PWM)
+    );
 
     //------------------------------------------------------------------
     // Status bar colour and LEDs
