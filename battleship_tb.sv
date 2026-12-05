@@ -4,12 +4,13 @@ module tb_battleship;
     logic bt_up=0, bt_down=0, bt_left=0, bt_right=0, bt_fire=0;
     wire [3:0] vga_r, vga_g, vga_b; wire vga_hs, vga_vs;
     wire [7:0] an; wire [6:0] seg; wire [1:0] led;
+    wire aud_pwm;
 
     battleship #(.TICK_BITS(4), .THINK_TICKS(6'd3)) dut (
         .clk_100MHz(clk), .resetn(resetn),
         .bt_up(bt_up), .bt_down(bt_down), .bt_left(bt_left), .bt_right(bt_right), .bt_fire(bt_fire),
         .vga_r(vga_r), .vga_g(vga_g), .vga_b(vga_b), .vga_hs(vga_hs), .vga_vs(vga_vs),
-        .SEG7_anode(an), .SEG7_seg(seg), .led(led));
+        .SEG7_anode(an), .SEG7_seg(seg), .led(led), .AUD_PWM(aud_pwm));
 
     always #5 clk = ~clk;
 
