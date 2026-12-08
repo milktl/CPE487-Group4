@@ -1,96 +1,113 @@
-module board_draw #(
-    // Uppercase names and roles, up to 28 characters apiece. Blank for now.
-    parameter logic [255:0] NAME_1 = "", ROLE_1 = "",
-    parameter logic [255:0] NAME_2 = "", ROLE_2 = "",
-    parameter logic [255:0] NAME_3 = "", ROLE_3 = ""
-) (
-    input  logic clk, pix_en,
-    input  logic [9:0] x, y,
-    input  battleship_pkg::state_t state,
-    input  battleship_pkg::difficulty_t difficulty,
-    input  logic [2:0] menu_item,
-    input  logic secret_visible, nuke_armed,
-    input  logic [63:0] player_ships, cpu_ships, player_shots, cpu_shots,
-    input  logic [5:0] cursor_cell,
-    input  logic [63:0] preview,
-    input  logic placement_ok,
-    input  logic [1:0] placement_ship,
-    input  logic [3:0] player_hits, cpu_hits,
-    input  logic [7:0] effect_age,
-    input  logic audio_busy,
-    output logic [11:0] rgb
-);
-    import battleship_pkg::*;
+            if (y >= 108 && y < 375 && x >= 84 && x < 556) base_rgb = PANEL;
+            if (y < 96) label = label_at("CREDITS", 210, 49, 2, WHITE);
+            else if (y < 152) label = label_at(NAME_1, 104, 128, 1, WHITE);
+            else if (y < 197) label = label_at(ROLE_1, 104, 153, 0, DIM);
+            else if (y < 233) label = label_at(NAME_2, 104, 208, 1, WHITE);
+            else if (y < 277) label = label_at(ROLE_2, 104, 233, 0, DIM);
+            else if (y < 312) label = label_at(NAME_3, 104, 288, 1, WHITE);
+            else if (y < 375) label = label_at(ROLE_3, 104, 313, 0, DIM);
+            else label = label_at("CENTER / LEFT BACK", 251, 420, 0, TEAL);
+        end else if (state == YETT_INTRO) begin
+            base_rgb = (y[4:3] == 0) ? 12'h100 : 12'h200;
+            if (x >= 205 && x < 435 && y >= 90 && y < 342) base_rgb = 12'h100;
+            label = label_at("YETT MODE", 179, 364, 2, 12'hF00);
+        end else begin
+            if (y < 48) begin
+                base_rgb = PANEL;
+                if (difficulty == YETT && x >= 425) label = label_at("YETT MODE", 439, 18, 1, RED);
+                else if (state == PLACE_SHIPS) begin
+                    case (placement_ship)
+                        0: label = label_at("PLACE SHIP 1 / 4", 33, 18, 1, WHITE);
+                        1: label = label_at("PLACE SHIP 2 / 4", 33, 18, 1, WHITE);
+                        2: label = label_at("PLACE SHIP 3 / 4", 33, 18, 1, WHITE);
+                        default: label = label_at("PLACE SHIP 4 / 4", 33, 18, 1, WHITE);
+                    endcase
+                end else if (state == PLAYER_TURN) label = label_at("YOUR TURN", 33, 18, 1, TEAL);
+                else if (state == EXPLOSION) label = label_at("NUKE INCOMING", 33, 18, 1, GOLD);
+                else if (state == CPU_SETUP) label = label_at("SETTING UP", 33, 18, 1, WHITE);
+                else if (state != WIN && state != LOSE) label = label_at("OPPONENT TURN", 33, 18, 1, GOLD);
+            end else if (y < 96) begin
+                if (x < 320) label = label_at("YOUR FLEET", 33, 69, 1, DIM);
+                else label = label_at("ENEMY WATERS", 353, 69, 1, DIM);
+            end else if (in_left || in_right) begin
+                base_rgb = WATER;
+                if (line_pixel) base_rgb = GRID;
+                else if (inside_tile && ship_here &&
+                         (shot_here || in_left || state == WIN || state == LOSE))
+                    base_rgb = shot_here ? RED : SHIP;
+                if (shot_here && !ship_here && ox >= 13 && ox <= 19 && oy >= 13 && oy <= 19)
+                    base_rgb = WHITE;
+                if (state == PLACE_SHIPS && in_left && preview[tile] && inside_tile)
+                    base_rgb = placement_ok ? 12'h1B8 : RED;
+                if (state == PLACE_SHIPS && in_left && tile == cursor_cell && tile_border)
+                    base_rgb = GOLD;
+                if (state == PLAYER_TURN && in_right && tile == cursor_cell && tile_border)
+                    base_rgb = GOLD;
+            end else if (y >= 368 && y < 378 && pip < 12 && x[3:0] < 12) begin
+                base_rgb = {2'b0, (x < 320 ? cpu_hits : player_hits)} > pip ? RED : PANEL;
+            end else if (y >= 396) begin
+                if (state == PLACE_SHIPS) begin
+                    if (y < 423) label = label_at("DPAD MOVE / CENTER PLACE", 228, 404, 0, WHITE);
+                    else label = label_at("HOLD CENTER TO ROTATE", 237, 432, 0, DIM);
+                end else if (state == PLAYER_TURN) begin
+                    if (!nuke_armed) label = label_at("DPAD AIM / CENTER FIRE", 233, 416, 0, DIM);
+                    else if (y < 426) label = label_at("DPAD AIM / CENTER FIRE", 233, 408, 0, DIM);
+                    else label = label_at("HOLD CENTER TO LAUNCH NUKE", 222, 432, 0, GOLD);
+                end
+            end
 
-    localparam logic [11:0] BACK  = 12'h013;
-    localparam logic [11:0] PANEL = 12'h124;
-    localparam logic [11:0] GRID  = 12'h159;
-    localparam logic [11:0] WATER = 12'h035;
-    localparam logic [11:0] SHIP  = 12'h68A;
-    localparam logic [11:0] WHITE = 12'hDFF;
-    localparam logic [11:0] TEAL  = 12'h4ED;
-    localparam logic [11:0] DIM   = 12'h8AC;
-    localparam logic [11:0] GOLD  = 12'hFD6;
-    localparam logic [11:0] RED   = 12'hF43;
+            if (state == EXPLOSION && in_right) begin
+                if (ship_here && blast_distance <= wave_radius && inside_tile) base_rgb = RED;
+                if (effect_age < 3) base_rgb = 12'hFFE;
+                else if (effect_age < 37 && blast_distance <= wave_radius && blast_distance + 24 >= wave_radius)
+                    base_rgb = (x[3] ^ y[3]) ? GOLD : 12'hF71;
+                else if (effect_age < 72 && blast_distance < wave_radius && x[4:2] == y[6:4] &&
+                         y[3:0] == effect_age[3:0]) base_rgb = 12'hF60;
+                else if (effect_age >= 36 && effect_age < 225 && blast_distance < 144 &&
+                         !ship_here && x[5:3] == (y[6:4] ^ effect_age[5:3]) &&
+                         y[3:1] == effect_age[4:2])
+                    base_rgb = effect_age < 130 ? 12'h853 : 12'h423;
+            end
 
-    function automatic logic [34:0] glyph(input logic [7:0] ch);
-        case (ch)
-            "A": glyph = 35'b01110_10001_10001_11111_10001_10001_10001;
-            "B": glyph = 35'b11110_10001_10001_11110_10001_10001_11110;
-            "C": glyph = 35'b01111_10000_10000_10000_10000_10000_01111;
-            "D": glyph = 35'b11110_10001_10001_10001_10001_10001_11110;
-            "E": glyph = 35'b11111_10000_10000_11110_10000_10000_11111;
-            "F": glyph = 35'b11111_10000_10000_11110_10000_10000_10000;
-            "G": glyph = 35'b01111_10000_10000_10111_10001_10001_01111;
-            "H": glyph = 35'b10001_10001_10001_11111_10001_10001_10001;
-            "I": glyph = 35'b11111_00100_00100_00100_00100_00100_11111;
-            "J": glyph = 35'b00111_00010_00010_00010_00010_10010_01100;
-            "K": glyph = 35'b10001_10010_10100_11000_10100_10010_10001;
-            "L": glyph = 35'b10000_10000_10000_10000_10000_10000_11111;
-            "M": glyph = 35'b10001_11011_10101_10101_10001_10001_10001;
-            "N": glyph = 35'b10001_11001_10101_10011_10001_10001_10001;
-            "O": glyph = 35'b01110_10001_10001_10001_10001_10001_01110;
-            "P": glyph = 35'b11110_10001_10001_11110_10000_10000_10000;
-            "Q": glyph = 35'b01110_10001_10001_10001_10101_10010_01101;
-            "R": glyph = 35'b11110_10001_10001_11110_10100_10010_10001;
-            "S": glyph = 35'b01111_10000_10000_01110_00001_00001_11110;
-            "T": glyph = 35'b11111_00100_00100_00100_00100_00100_00100;
-            "U": glyph = 35'b10001_10001_10001_10001_10001_10001_01110;
-            "V": glyph = 35'b10001_10001_10001_10001_10001_01010_00100;
-            "W": glyph = 35'b10001_10001_10001_10101_10101_10101_01010;
-            "X": glyph = 35'b10001_10001_01010_00100_01010_10001_10001;
-            "Y": glyph = 35'b10001_10001_01010_00100_00100_00100_00100;
-            "Z": glyph = 35'b11111_00001_00010_00100_01000_10000_11111;
-            "0": glyph = 35'b01110_10001_10011_10101_11001_10001_01110;
-            "1": glyph = 35'b00100_01100_00100_00100_00100_00100_01110;
-            "2": glyph = 35'b01110_10001_00001_00010_00100_01000_11111;
-            "3": glyph = 35'b11110_00001_00001_01110_00001_00001_11110;
-            "4": glyph = 35'b00010_00110_01010_10010_11111_00010_00010;
-            "5": glyph = 35'b11111_10000_10000_11110_00001_00001_11110;
-            "6": glyph = 35'b01110_10000_10000_11110_10001_10001_01110;
-            "7": glyph = 35'b11111_00001_00010_00100_01000_01000_01000;
-            "8": glyph = 35'b01110_10001_10001_01110_10001_10001_01110;
-            "9": glyph = 35'b01110_10001_10001_01111_00001_00001_01110;
-            "/": glyph = 35'b00001_00001_00010_00100_01000_10000_10000;
-            "-": glyph = 35'b00000_00000_00000_11111_00000_00000_00000;
-            "&": glyph = 35'b01100_10010_10100_01000_10101_10010_01101;
-            ".": glyph = 35'b00000_00000_00000_00000_00000_00110_00110;
-            default: glyph = '0;
-        endcase
-    endfunction
-
-    function automatic logic [5:0] length_of(input logic [255:0] line);
-        logic [5:0] length;
-        begin
-            length = 0;
-            for (int i = 0; i < 32; i++)
-                if (line[i*8 +: 8] != 0) length = 6'(i+1);
-            return length;
+            if (state == WIN || state == LOSE) begin
+                if (x >= 152 && x < 488 && y >= 154 && y < 288) begin
+                    base_rgb = PANEL;
+                    if (y < 158 || y >= 284) base_rgb = (state == WIN) ? TEAL : RED;
+                    if (y < 231)
+                        label = (state == WIN) ? label_at("YOU WIN", 212, 194, 2, GOLD)
+                                               : label_at("YOU LOSE", 195, 194, 2, RED);
+                    else if (!audio_busy)
+                        label = label_at("CENTER FOR MENU", 261, 252, 0, WHITE);
+                    else label = '0;
+                end else if (state == WIN && effect_age < 214 && win_confetti)
+                    base_rgb = confetti_color;
+            end
         end
-    endfunction
+        if (sprite_area && sprite_pixel) base_rgb = sprite_rgb;
+    end
 
-    typedef struct packed {
-        logic [255:0] line;
-        logic [5:0] length;
-        logic [9:0] left, top;
-        logic [1:0] scale;
+    // Pipeline the board and text. The top delays VGA sync by the same pixel.
+    always_ff @(posedge clk) begin
+        if (pix_en) begin
+            label_q <= label;
+            base_q <= base_rgb;
+            x_q <= x;
+            y_q <= y;
+        end
+        base_qq <= base_q;
+        ink_q <= label_q.color;
+        gx_q <= text_gx[2:0];
+        gy_q <= text_gy[2:0];
+        text_area_q <= x_q >= label_q.left && y_q >= label_q.top &&
+                       text_gx[9:3] < {1'b0, label_q.length} && text_gx[2:0] < 5 && text_gy < 7;
+        char_q <= label_q.line[{char_offset, 3'b000} +: 8];
+    end
+    assign text_dx = x_q - label_q.left;
+    assign text_dy = y_q - label_q.top;
+    assign text_gx = text_dx >> label_q.scale;
+    assign text_gy = text_dy >> label_q.scale;
+    assign char_offset = label_q.length[4:0] - 5'd1 - text_gx[7:3];
+    assign letter = glyph(char_q);
+    assign text_bit = text_area_q && letter[34 - (gy_q * 5 + gx_q)];
+    assign rgb = text_bit ? ink_q : base_qq;
+endmodule
