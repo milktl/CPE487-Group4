@@ -1,96 +1,96 @@
 module battleship #(
-    parameter TICK_BITS   = 20,        // game clock = 100 MHz / 2^TICK_BITS (about 95 Hz)
-    parameter THINK_TICKS = 6'd63      // computer "thinking" delay in game clocks (about 0.7 s)
+    parameter integer TICK_BITS   = 20,
+    parameter integer THINK_TICKS = 63,
+    parameter integer CLK_HZ      = 100_000_000,
+    parameter integer HOLD_TICKS  = 48,
+    parameter integer INTRO_TICKS = (2*CLK_HZ + (1 << TICK_BITS)-1) / (1 << TICK_BITS),
+    parameter integer YETT_TICKS  = (CLK_HZ/8 + (1 << TICK_BITS)-1) / (1 << TICK_BITS),
+    parameter integer AUDIO_DIV   = CLK_HZ / 16_000
 ) (
-    input  logic        clk_100MHz,    // system clock (100 MHz)
-    input  logic        resetn,        // CPU RESET button (active low)
-
-    input  logic        bt_up,         // move cursor up
-    input  logic        bt_down,       // move cursor down
-    input  logic        bt_left,       // move cursor left
-    input  logic        bt_right,      // move cursor right
-    input  logic        bt_fire,       // fire / start / play again
-
-    output logic [3:0]  vga_r,         // VGA colour channels
-    output logic [3:0]  vga_g,
-    output logic [3:0]  vga_b,
-    output logic        vga_hs,        // VGA horizontal sync
-    output logic        vga_vs,        // VGA vertical sync
-
-    output logic [7:0]  SEG7_anode,    // anodes of eight 7-seg displays
-    output logic [6:0]  SEG7_seg,      // common segments of 7-seg displays
-    output logic [1:0]  led            // led[0] = your turn, led[1] = computer's turn
+    input  logic       clk_100MHz,
+    input  logic       resetn,
+    input  logic       bt_up, bt_down, bt_left, bt_right, bt_fire,
+    output logic [3:0] vga_r, vga_g, vga_b,
+    output logic       vga_hs, vga_vs,
+    output logic [7:0] SEG7_anode,
+    output logic [6:0] SEG7_seg,
+    output logic [1:0] led,
+    inout  wire        AUD_PWM
 );
+    import battleship_pkg::*;
 
-    //------------------------------------------------------------------
-    // Fleets. Each fleet is a 64-bit mask, bit number = row*8 + col.
-    // Ships: one of length 4, two of length 3, one of length 2 (12 cells).
-    //------------------------------------------------------------------
+    localparam integer HOLD_BITS = (HOLD_TICKS < 2) ? 1 : $clog2(HOLD_TICKS + 1);
+    localparam logic [63:0] LEFT_EDGE  = 64'h0101010101010101;
+    localparam logic [63:0] RIGHT_EDGE = 64'h8080808080808080;
 
-    localparam [63:0] PLAYER_FLEET = 64'h300007404040001E;   // your fixed fleet
+    state_t state;
+    difficulty_t difficulty;
+    clip_t audio_request;
+    logic audio_busy;
 
-    localparam [63:0] CPU_FLEET_0  = 64'h0064040400404F40;   // computer layouts, one
-    localparam [63:0] CPU_FLEET_1  = 64'h0F40400002E20200;   // of them is picked at
-    localparam [63:0] CPU_FLEET_2  = 64'h6004040424202007;   // random when the game
-    localparam [63:0] CPU_FLEET_3  = 64'h0000388181010078;   // starts
+    logic [TICK_BITS-1:0] game_counter;
+    logic [1:0] pixel_counter;
+    logic [15:0] lfsr = 16'hACE1;
+    logic tick, pix_en;
 
-    //------------------------------------------------------------------
-    // Signals
-    //------------------------------------------------------------------
+    (* ASYNC_REG = "TRUE" *) logic [4:0] button_meta, button_sync;
+    logic [4:0] button_sample, button_stable, button_rise;
+    logic up_press, down_press, left_press, right_press, fire_tap, fire_hold;
+    logic [HOLD_BITS-1:0] hold_count;
+    logic [2:0] menu_item, secret_step;
+    logic secret_visible, nuke_armed;
+    logic [15:0] wait_ticks;
+    logic [7:0] effect_age;
 
-    logic [TICK_BITS-1:0] tick_cnt;    // counter to generate timing signals
-    logic        tick;                 // game clock enable (state machine runs on this)
-    logic [1:0]  pix_cnt;              // divide by 4 for the 25 MHz pixel rate
-    logic        pix_en;
-    logic [2:0]  led_mpx;              // 7-seg multiplexing clock
+    logic [2:0] cur_row, cur_col, next_row, next_col;
+    logic [5:0] cursor_cell, cpu_cell;
+    logic [1:0] placement_ship;
+    logic vertical;
+    logic [63:0] preview, cpu_candidate, previous_fleet;
+    logic placement_ok, cpu_candidate_ok;
+    logic [6:0] cpu_position, tried_positions;
+    logic [63:0] player_ships, cpu_ships, player_shots, cpu_shots;
+    logic [63:0] player_ship [0:3];
+    logic [63:0] cpu_shots_next, player_shots_next;
+    logic [63:0] facing_hits, medium_targets, hunt_targets;
+    logic [2:0] hunt_misses, yett_ship;
+    logic [3:0] player_hits, cpu_hits;
 
-    logic [15:0] lfsr = 16'hACE1;      // free-running random number generator
+    logic [9:0] px, py;
+    logic hs, vs, video_on;
+    logic hs_q, vs_q, visible_q;
+    logic [11:0] rgb;
 
-    logic [4:0]  bt_s1, bt_s2;         // two-stage synchronizer for the buttons
-    logic [4:0]  bt_prev;              // buttons at the previous game clock
-    logic        up_press, down_press, left_press, right_press, fire_press;
+    assign tick = game_counter == '0;
+    assign pix_en = pixel_counter == 0;
+    assign cursor_cell = {cur_row, cur_col};
+    assign led = {(state == CPU_THINK || state == CPU_FIRE || state == YETT_FIRE),
+                  (state == PLAYER_TURN || state == PLACE_SHIPS)};
 
-    typedef enum logic [2:0] {
-        START,                         // waiting for fire to begin
-        PLAYER_TURN,                   // you aim and fire
-        CPU_THINK,                     // short pause so you can see your shot
-        CPU_FIRE,                      // computer picks a cell and fires
-        WIN,                           // all computer ships hit
-        LOSE                           // all your ships hit
-    } state_t;                         // state machine states
-
-    state_t pr_state, nx_state;        // present and next states
-
-    logic [63:0] player_shots, nx_player_shots;   // cells you have fired at
-    logic [63:0] cpu_shots,    nx_cpu_shots;      // cells the computer has fired at
-    logic [2:0]  cur_row, nx_cur_row;             // aiming cursor
-    logic [2:0]  cur_col, nx_cur_col;
-    logic [1:0]  layout,  nx_layout;              // which computer fleet is in use
-    logic [5:0]  think_cnt, nx_think_cnt;         // computer delay counter
-
-    logic [63:0] player_ships;         // your fleet
-    logic [63:0] cpu_ships;            // computer's fleet (selected by layout)
-    logic [5:0]  sel_idx;              // cell under the cursor
-    logic [3:0]  player_hits, cpu_hits;
-
-    logic [11:0] banner_rgb;           // status bar colour
-    logic [11:0] rgb_next;             // colour of the pixel being drawn
-    logic [9:0]  px, py;               // pixel position
-    logic        hs_next, vs_next, video_on;
-
-    integer      i;
-
-    //------------------------------------------------------------------
-    // Counter / timing generation
-    //------------------------------------------------------------------
-
+    // The LFSR runs through reset and through the menu. Button timing seeds a new layout.
     always_ff @(posedge clk_100MHz) begin
-        // on rising edge of clock
-        tick_cnt <= tick_cnt + 1'b1;           // increment counter
-        pix_cnt  <= pix_cnt + 2'd1;
-        lfsr     <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
+        lfsr <= {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
+        if (!resetn) begin
+            game_counter <= '0;
+            pixel_counter <= '0;
+            button_meta <= '0;
+            button_sync <= '0;
+        end else begin
+            game_counter <= game_counter + 1'b1;
+            pixel_counter <= pixel_counter + 1'b1;
+            button_meta <= {bt_fire, bt_right, bt_left, bt_down, bt_up};
+            button_sync <= button_meta;
+        end
     end
 
-    initial begin
-        tick_cnt = '0;
-        pix_cnt  = 2'd0;
+    // Change a button's stable state only after the same value is sampled twice.
+    // A held Center press is consumed before release, so it cannot also fire/place.
+    assign button_rise = button_sync & button_sample & ~button_stable;
+    assign {right_press, left_press, down_press, up_press} = button_rise[3:0];
+    assign fire_tap = button_stable[4] && !button_sample[4] && !button_sync[4] &&
+                      hold_count < HOLD_BITS'(HOLD_TICKS);
+    assign fire_hold = button_stable[4] && button_sync[4] &&
+                       hold_count == HOLD_BITS'(HOLD_TICKS - 1);
+
+    always_ff @(posedge clk_100MHz) begin
+        if (!resetn) begin
