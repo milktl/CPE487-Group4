@@ -1,123 +1,96 @@
 `timescale 1ns/1ps
 module tb_battleship;
+    import battleship_pkg::*;
+
+    localparam integer TICK_BITS = 4;
+    localparam integer PERIOD = 1 << TICK_BITS;
     logic clk = 0, resetn = 0;
-    logic bt_up=0, bt_down=0, bt_left=0, bt_right=0, bt_fire=0;
-    wire [3:0] vga_r, vga_g, vga_b; wire vga_hs, vga_vs;
-    wire [7:0] an; wire [6:0] seg; wire [1:0] led;
+    logic [4:0] button = '0;
+    wire [3:0] vga_r, vga_g, vga_b;
+    wire vga_hs, vga_vs;
+    wire [7:0] an;
+    wire [6:0] seg;
+    wire [1:0] led;
     wire aud_pwm;
+    clip_t last_clip = SILENT;
+    int clip_starts [0:15];
+    logic [63:0] first_layout, cpu_before, expected_targets;
+    int turns;
 
-    battleship #(.TICK_BITS(4), .THINK_TICKS(6'd3)) dut (
+    battleship #(
+        .TICK_BITS(TICK_BITS), .THINK_TICKS(3), .HOLD_TICKS(6),
+        .INTRO_TICKS(20), .YETT_TICKS(2), .AUDIO_DIV(3)
+    ) dut (
         .clk_100MHz(clk), .resetn(resetn),
-        .bt_up(bt_up), .bt_down(bt_down), .bt_left(bt_left), .bt_right(bt_right), .bt_fire(bt_fire),
+        .bt_up(button[0]), .bt_down(button[1]), .bt_left(button[2]),
+        .bt_right(button[3]), .bt_fire(button[4]),
         .vga_r(vga_r), .vga_g(vga_g), .vga_b(vga_b), .vga_hs(vga_hs), .vga_vs(vga_vs),
-        .SEG7_anode(an), .SEG7_seg(seg), .led(led), .AUD_PWM(aud_pwm));
-
+        .SEG7_anode(an), .SEG7_seg(seg), .led(led), .AUD_PWM(aud_pwm)
+    );
     always #5 clk = ~clk;
 
-    // frame capture: output at an enable edge belongs to the previous pixel position
-    logic [11:0] frame [0:640*480-1];
-    integer px_last = 0, py_last = 0, hs_edges = 0, vs_edges = 0;
-    logic hs_q = 1, vs_q = 1;
-    always @(posedge clk) begin
-        if (dut.pix_en) begin
-            if (px_last < 640 && py_last < 480) frame[py_last*640+px_last] = {vga_r,vga_g,vga_b};
-            px_last = dut.px; py_last = dut.py;
-            if (hs_q && !vga_hs) hs_edges = hs_edges + 1;
-            if (vs_q && !vga_vs) vs_edges = vs_edges + 1;
-            hs_q = vga_hs; vs_q = vga_vs;
+    always @(negedge clk) begin
+        if (resetn && dut.sound.clip != last_clip) begin
+            clip_starts[dut.sound.clip]++;
+            last_clip = dut.sound.clip;
         end
     end
 
-    task dump(input string name);
-        integer f, k;
-        begin
-            // wait for two full frames so the whole picture reflects the state
-            repeat (2*800*525*4 + 100) @(posedge clk);
-            f = $fopen(name, "w");
-            for (k = 0; k < 640*480; k = k + 1) $fwrite(f, "%03x\n", frame[k]);
-            $fclose(f);
-            $display("dumped %s state=%0d p_hits=%0d c_hits=%0d t=%0t", name, dut.pr_state, dut.player_hits, dut.cpu_hits, $time);
-        end
+    task automatic check(input logic condition, input string message);
+        if (condition !== 1'b1) $fatal(1, "%s", message);
     endtask
 
-    // press a button for 3 game clocks (16 clocks each) and release
-    task press(input integer which);
-        begin
-            case (which) 0: bt_up=1; 1: bt_down=1; 2: bt_left=1; 3: bt_right=1; default: bt_fire=1; endcase
-            repeat (50) @(posedge clk);
-            bt_up=0; bt_down=0; bt_left=0; bt_right=0; bt_fire=0;
-            repeat (50) @(posedge clk);
-        end
+    task automatic press(input int id, input int ticks = 3);
+        @(negedge clk);
+        button[id] = 1'b1;
+        repeat (ticks * PERIOD) @(negedge clk);
+        button[id] = 1'b0;
+        repeat (3 * PERIOD) @(negedge clk);
     endtask
 
-    task wait_player_turn;
-        integer n;
-        begin
-            n = 0;
-            while (dut.pr_state != 3'd1 && dut.pr_state != 3'd4 && dut.pr_state != 3'd5 && n < 100000) begin
-                @(posedge clk); n = n + 1;
-            end
+    task automatic go_to(input int row, input int col);
+        repeat (8) begin
+            if (int'(dut.cur_row) > row) press(0);
+            else if (int'(dut.cur_row) < row) press(1);
         end
+        repeat (8) begin
+            if (int'(dut.cur_col) > col) press(2);
+            else if (int'(dut.cur_col) < col) press(3);
+        end
+        check(int'(dut.cur_row) == row && int'(dut.cur_col) == col, "Incorrect cursor position");
     endtask
 
-    integer r, c, k, total_fires, errors;
+    task automatic place_fleet(input bit rejected_moves);
+        check(dut.state == PLACE_SHIPS, "Placement screen not active");
+        press(4, 10);
+        check(dut.vertical && dut.placement_ship == 0, "Hold did not rotate, or also placed");
+        press(4);
+        check(dut.player_ship[0] == 64'h0000000001010101, "Incorrect vertical ship");
+        if (rejected_moves) begin
+            press(4);
+            check(dut.placement_ship == 1 && !dut.placement_ok, "Overlap was accepted");
+            go_to(0, 7);
+            press(4);
+            check(dut.placement_ship == 1 && !dut.placement_ok, "Off-grid ship was accepted");
+        end
+        go_to(0, 1);
+        press(4);
+        go_to(1, 1);
+        press(4);
+        go_to(2, 1);
+        press(4);
+        wait (dut.state == PLAYER_TURN);
+        @(negedge clk);
+        check($countones(dut.player_ships) == 12, "Player fleet has the wrong size");
+        check($countones(dut.cpu_ships) == 12, "CPU fleet has the wrong size");
+    endtask
+
+    task automatic wait_until_quiet;
+        // Allow the one-cycle sound request to reach the audio player.
+        repeat (6) @(negedge clk);
+        wait (!dut.audio_busy);
+        repeat (3) @(negedge clk);
+    endtask
+
     initial begin
-        errors = 0;
-        repeat (20) @(posedge clk);
-        resetn = 1;
-        repeat (50) @(posedge clk);
-        dump("frame_start.txt");
-
-        press(4);                         // fire -> begin
-        if (dut.pr_state != 3'd1) begin $display("FAIL: did not enter PLAYER_TURN"); errors++; end
-        $display("layout=%0d", dut.layout);
-
-        // cursor movement + clamp checks
-        press(1); press(1); press(3); press(3); press(3);
-        if (dut.cur_row !== 3'd2 || dut.cur_col !== 3'd3) begin $display("FAIL cursor %0d,%0d", dut.cur_row, dut.cur_col); errors++; end
-        press(0); press(0); press(0); press(2); press(2); press(2); press(2);
-        if (dut.cur_row !== 3'd0 || dut.cur_col !== 3'd0) begin $display("FAIL clamp %0d,%0d", dut.cur_row, dut.cur_col); errors++; end
-
-        // fire at (0,0), computer answers
-        press(4);
-        if (dut.player_shots[0] !== 1'b1) begin $display("FAIL shot not recorded"); errors++; end
-        wait_player_turn;
-        if (dut.pr_state != 3'd1) begin $display("FAIL not back to PLAYER_TURN"); errors++; end
-        if ($countones(dut.cpu_shots) != 1) begin $display("FAIL computer shots = %0d", $countones(dut.cpu_shots)); errors++; end
-
-        // firing the same cell again must be ignored
-        press(4);
-        if (dut.pr_state != 3'd1 || $countones(dut.player_shots) != 1) begin $display("FAIL repeat shot accepted"); errors++; end
-
-        dump("frame_mid.txt");
-
-        // sweep the whole board, row by row, firing at every cell
-        total_fires = 0;
-        for (r = 0; r < 8; r = r + 1) begin
-            for (c = 0; c < 8; c = c + 1) begin
-                if (dut.pr_state == 3'd1) begin
-                    // move cursor to (r,c)
-                    while (dut.cur_row < r) press(1);
-                    while (dut.cur_row > r) press(0);
-                    while (dut.cur_col < c) press(3);
-                    while (dut.cur_col > c) press(2);
-                    if (!dut.player_shots[r*8+c]) begin press(4); total_fires++; wait_player_turn; end
-                end
-            end
-        end
-        $display("game ended in state %0d after %0d extra shots; p_hits=%0d c_hits=%0d cpu_shots=%0d",
-                 dut.pr_state, total_fires, dut.player_hits, dut.cpu_hits, $countones(dut.cpu_shots));
-        if (dut.pr_state != 3'd4 && dut.pr_state != 3'd5) begin $display("FAIL game did not end"); errors++; end
-        if (dut.pr_state == 3'd4 && dut.player_hits != 4'd12) begin $display("FAIL win but hits != 12"); errors++; end
-        if (dut.pr_state == 3'd5 && dut.cpu_hits != 4'd12) begin $display("FAIL lose but hits != 12"); errors++; end
-        if (hs_edges < 100 || vs_edges < 2) begin $display("FAIL sync edges h=%0d v=%0d", hs_edges, vs_edges); errors++; end
-        dump("frame_end.txt");
-
-        press(4);                         // play again
-        if (dut.pr_state != 3'd0 || dut.player_shots != 0 || dut.cpu_shots != 0) begin $display("FAIL restart"); errors++; end
-
-        $display("hsync edges=%0d vsync edges=%0d", hs_edges, vs_edges);
-        if (errors == 0) $display("ALL CHECKS PASSED"); else $display("CHECKS FAILED: %0d", errors);
-        $finish;
-    end
-endmodule
+        for (int i = 0; i < 16; i++) clip_starts[i] = 0;
