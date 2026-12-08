@@ -1,125 +1,88 @@
-// Plays short, unsigned 8-bit PCM clips through the Nexys A7 PWM audio output.
-// The three .mem files contain one 9-bit hex word per line. Values 000-0FF
-// are audio samples; 100 marks the end of a clip.
 module sound_player #(
-    parameter integer CLK_HZ      = 100_000_000,
-    parameter integer SAMPLE_RATE = 16_000,
-    parameter integer MAX_SAMPLES = 16_384
+    parameter integer SAMPLE_DIV = 6250,
+    parameter         ROM_FILE   = "battleship_audio.mem"
 ) (
     input  logic clk,
     input  logic resetn,
-    input  logic play_boom,
-    input  logic play_winboom,
-    input  logic play_splash,
-    inout  wire  AUD_PWM
+    input  battleship_pkg::clip_t request,
+    output logic busy,
+    inout  wire AUD_PWM
 );
+    import battleship_pkg::*;
 
-    localparam integer SAMPLE_DIV = CLK_HZ / SAMPLE_RATE;
+    localparam integer DIV_BITS = (SAMPLE_DIV < 4) ? 2 : $clog2(SAMPLE_DIV);
     localparam logic [8:0] END_MARKER = 9'h100;
+    typedef enum logic [1:0] { IDLE, FETCH, READ_WORD, WAIT_SAMPLE } audio_state_t;
 
-    localparam logic [1:0] CLIP_NONE    = 2'd0;
-    localparam logic [1:0] CLIP_BOOM    = 2'd1;
-    localparam logic [1:0] CLIP_WINBOOM = 2'd2;
-    localparam logic [1:0] CLIP_SPLASH  = 2'd3;
+    // One synchronous ROM gives Vivado a block RAM read port. The upper four
+    // address bits identify the clip, and the bottom 14 identify the sample.
+    (* rom_style = "block" *) logic [8:0] samples [0:262143];
+    logic [8:0] sample_word;
+    logic [13:0] sample_index;
+    clip_t clip;
+    audio_state_t state;
+    logic [DIV_BITS-1:0] divider;
+    logic [7:0] pcm, pwm_counter;
 
-    logic [8:0] boom_mem    [0:MAX_SAMPLES-1];
-    logic [8:0] winboom_mem [0:MAX_SAMPLES-1];
-    logic [8:0] splash_mem  [0:MAX_SAMPLES-1];
+    initial $readmemh(ROM_FILE, samples, 0, 262143);
+    always_ff @(posedge clk) sample_word <= samples[{clip, sample_index}];
 
-    initial begin
-        $readmemh("boom.mem",    boom_mem);
-        $readmemh("winboom.mem", winboom_mem);
-        $readmemh("splash.mem",  splash_mem);
-    end
+    assign busy = state != IDLE;
+    assign AUD_PWM = (pwm_counter < pcm) ? 1'bz : 1'b0;
 
-    logic [1:0] clip;
-    logic       playing;
-    logic [$clog2(MAX_SAMPLES)-1:0] sample_addr;
-    logic [$clog2(SAMPLE_DIV)-1:0] sample_divider;
-    logic [7:0] sample_value;
-    logic [7:0] pwm_counter;
-
-    // 8-bit PWM counter gives a 100 MHz / 256 = 390.625 kHz carrier.
-    always_ff @(posedge clk) begin
-        if (!resetn) pwm_counter <= 8'd0;
-        else         pwm_counter <= pwm_counter + 8'd1;
-    end
-
-    // The Nexys A7 audio input is open-drain style: drive low for 0 and
-    // release the pin for 1. Its onboard filter reconstructs the audio.
-    assign AUD_PWM = (pwm_counter < sample_value) ? 1'bz : 1'b0;
+    function automatic clip_t following_clip(input clip_t current);
+        case (current)
+            YETT_START1: following_clip = YETT_START2;
+            YETT_LOSE1:  following_clip = YETT_LOSE2;
+            VICTORY1:    following_clip = VICTORY2;
+            VICTORY2:    following_clip = VICTORY3;
+            VICTORY3:    following_clip = VICTORY4;
+            NUKE1:       following_clip = NUKE2;
+            NUKE2:       following_clip = NUKE3;
+            default:     following_clip = SILENT;
+        endcase
+    endfunction
 
     always_ff @(posedge clk) begin
         if (!resetn) begin
-            clip           <= CLIP_NONE;
-            playing        <= 1'b0;
-            sample_addr    <= '0;
-            sample_divider <= '0;
-            sample_value   <= 8'd128;  // unsigned PCM midpoint = silence
-        end
-        else if (play_winboom || play_boom || play_splash) begin
-            // A new event restarts playback. Win has priority if events overlap.
-            if (play_winboom)      clip <= CLIP_WINBOOM;
-            else if (play_boom)    clip <= CLIP_BOOM;
-            else                   clip <= CLIP_SPLASH;
-
-            playing        <= 1'b1;
-            sample_addr    <= '0;
-            sample_divider <= '0;
-            sample_value   <= 8'd128;
-        end
-        else if (playing) begin
-            if (sample_divider == SAMPLE_DIV - 1) begin
-                sample_divider <= '0;
-
-                case (clip)
-                    CLIP_BOOM: begin
-                        if (boom_mem[sample_addr] == END_MARKER || sample_addr == MAX_SAMPLES - 1) begin
-                            playing <= 1'b0;
-                            clip <= CLIP_NONE;
-                            sample_value <= 8'd128;
-                        end
-                        else begin
-                            sample_value <= boom_mem[sample_addr][7:0];
-                            sample_addr <= sample_addr + 1'b1;
+            pwm_counter <= 0;
+            pcm <= 8'h80;
+            clip <= SILENT;
+            state <= IDLE;
+            sample_index <= 0;
+            divider <= 0;
+        end else begin
+            pwm_counter <= pwm_counter + 1'b1;
+            if (request != SILENT && (request != BEEP || !busy || clip <= SPLASH)) begin
+                clip <= request;
+                sample_index <= 0;
+                state <= FETCH;
+            end else begin
+                case (state)
+                    IDLE: pcm <= 8'h80;
+                    FETCH: state <= READ_WORD;
+                    READ_WORD: begin
+                        if (sample_word == END_MARKER || &sample_index) begin
+                            clip <= following_clip(clip);
+                            sample_index <= 0;
+                            if (following_clip(clip) == SILENT) begin
+                                pcm <= 8'h80;
+                                state <= IDLE;
+                            end else state <= FETCH;  // keep the last sample through the ROM read
+                        end else begin
+                            pcm <= sample_word[7:0];
+                            sample_index <= sample_index + 1'b1;
+                            divider <= DIV_BITS'(SAMPLE_DIV - 3);
+                            state <= WAIT_SAMPLE;
                         end
                     end
-                    CLIP_WINBOOM: begin
-                        if (winboom_mem[sample_addr] == END_MARKER || sample_addr == MAX_SAMPLES - 1) begin
-                            playing <= 1'b0;
-                            clip <= CLIP_NONE;
-                            sample_value <= 8'd128;
-                        end
-                        else begin
-                            sample_value <= winboom_mem[sample_addr][7:0];
-                            sample_addr <= sample_addr + 1'b1;
-                        end
+                    WAIT_SAMPLE: begin
+                        if (divider == 0) state <= FETCH;
+                        else divider <= divider - 1'b1;
                     end
-                    CLIP_SPLASH: begin
-                        if (splash_mem[sample_addr] == END_MARKER || sample_addr == MAX_SAMPLES - 1) begin
-                            playing <= 1'b0;
-                            clip <= CLIP_NONE;
-                            sample_value <= 8'd128;
-                        end
-                        else begin
-                            sample_value <= splash_mem[sample_addr][7:0];
-                            sample_addr <= sample_addr + 1'b1;
-                        end
-                    end
-                    default: begin
-                        playing <= 1'b0;
-                        clip <= CLIP_NONE;
-                        sample_value <= 8'd128;
-                    end
+                    default: state <= IDLE;
                 endcase
             end
-            else begin
-                sample_divider <= sample_divider + 1'b1;
-            end
-        end
-        else begin
-            sample_value <= 8'd128;
         end
     end
-
 endmodule
