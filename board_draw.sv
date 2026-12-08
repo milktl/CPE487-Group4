@@ -1,3 +1,227 @@
+module board_draw #(
+    // Uppercase names and roles, up to 28 characters apiece. Blank for now.
+    parameter logic [255:0] NAME_1 = "", ROLE_1 = "",
+    parameter logic [255:0] NAME_2 = "", ROLE_2 = "",
+    parameter logic [255:0] NAME_3 = "", ROLE_3 = ""
+) (
+    input  logic clk, pix_en,
+    input  logic [9:0] x, y,
+    input  battleship_pkg::state_t state,
+    input  battleship_pkg::difficulty_t difficulty,
+    input  logic [2:0] menu_item,
+    input  logic secret_visible, nuke_armed,
+    input  logic [63:0] player_ships, cpu_ships, player_shots, cpu_shots,
+    input  logic [5:0] cursor_cell,
+    input  logic [63:0] preview,
+    input  logic placement_ok,
+    input  logic [1:0] placement_ship,
+    input  logic [3:0] player_hits, cpu_hits,
+    input  logic [7:0] effect_age,
+    input  logic audio_busy,
+    output logic [11:0] rgb
+);
+    import battleship_pkg::*;
+
+    localparam logic [11:0] BACK  = 12'h013;
+    localparam logic [11:0] PANEL = 12'h124;
+    localparam logic [11:0] GRID  = 12'h159;
+    localparam logic [11:0] WATER = 12'h035;
+    localparam logic [11:0] SHIP  = 12'h68A;
+    localparam logic [11:0] WHITE = 12'hDFF;
+    localparam logic [11:0] TEAL  = 12'h4ED;
+    localparam logic [11:0] DIM   = 12'h8AC;
+    localparam logic [11:0] GOLD  = 12'hFD6;
+    localparam logic [11:0] RED   = 12'hF43;
+
+    function automatic logic [34:0] glyph(input logic [7:0] ch);
+        case (ch)
+            "A": glyph = 35'b01110_10001_10001_11111_10001_10001_10001;
+            "B": glyph = 35'b11110_10001_10001_11110_10001_10001_11110;
+            "C": glyph = 35'b01111_10000_10000_10000_10000_10000_01111;
+            "D": glyph = 35'b11110_10001_10001_10001_10001_10001_11110;
+            "E": glyph = 35'b11111_10000_10000_11110_10000_10000_11111;
+            "F": glyph = 35'b11111_10000_10000_11110_10000_10000_10000;
+            "G": glyph = 35'b01111_10000_10000_10111_10001_10001_01111;
+            "H": glyph = 35'b10001_10001_10001_11111_10001_10001_10001;
+            "I": glyph = 35'b11111_00100_00100_00100_00100_00100_11111;
+            "J": glyph = 35'b00111_00010_00010_00010_00010_10010_01100;
+            "K": glyph = 35'b10001_10010_10100_11000_10100_10010_10001;
+            "L": glyph = 35'b10000_10000_10000_10000_10000_10000_11111;
+            "M": glyph = 35'b10001_11011_10101_10101_10001_10001_10001;
+            "N": glyph = 35'b10001_11001_10101_10011_10001_10001_10001;
+            "O": glyph = 35'b01110_10001_10001_10001_10001_10001_01110;
+            "P": glyph = 35'b11110_10001_10001_11110_10000_10000_10000;
+            "Q": glyph = 35'b01110_10001_10001_10001_10101_10010_01101;
+            "R": glyph = 35'b11110_10001_10001_11110_10100_10010_10001;
+            "S": glyph = 35'b01111_10000_10000_01110_00001_00001_11110;
+            "T": glyph = 35'b11111_00100_00100_00100_00100_00100_00100;
+            "U": glyph = 35'b10001_10001_10001_10001_10001_10001_01110;
+            "V": glyph = 35'b10001_10001_10001_10001_10001_01010_00100;
+            "W": glyph = 35'b10001_10001_10001_10101_10101_10101_01010;
+            "X": glyph = 35'b10001_10001_01010_00100_01010_10001_10001;
+            "Y": glyph = 35'b10001_10001_01010_00100_00100_00100_00100;
+            "Z": glyph = 35'b11111_00001_00010_00100_01000_10000_11111;
+            "0": glyph = 35'b01110_10001_10011_10101_11001_10001_01110;
+            "1": glyph = 35'b00100_01100_00100_00100_00100_00100_01110;
+            "2": glyph = 35'b01110_10001_00001_00010_00100_01000_11111;
+            "3": glyph = 35'b11110_00001_00001_01110_00001_00001_11110;
+            "4": glyph = 35'b00010_00110_01010_10010_11111_00010_00010;
+            "5": glyph = 35'b11111_10000_10000_11110_00001_00001_11110;
+            "6": glyph = 35'b01110_10000_10000_11110_10001_10001_01110;
+            "7": glyph = 35'b11111_00001_00010_00100_01000_01000_01000;
+            "8": glyph = 35'b01110_10001_10001_01110_10001_10001_01110;
+            "9": glyph = 35'b01110_10001_10001_01111_00001_00001_01110;
+            "/": glyph = 35'b00001_00001_00010_00100_01000_10000_10000;
+            "-": glyph = 35'b00000_00000_00000_11111_00000_00000_00000;
+            "&": glyph = 35'b01100_10010_10100_01000_10101_10010_01101;
+            ".": glyph = 35'b00000_00000_00000_00000_00000_00110_00110;
+            default: glyph = '0;
+        endcase
+    endfunction
+
+    function automatic logic [5:0] length_of(input logic [255:0] line);
+        logic [5:0] length;
+        begin
+            length = 0;
+            for (int i = 0; i < 32; i++)
+                if (line[i*8 +: 8] != 0) length = 6'(i+1);
+            return length;
+        end
+    endfunction
+
+    typedef struct packed {
+        logic [255:0] line;
+        logic [5:0] length;
+        logic [9:0] left, top;
+        logic [1:0] scale;
+        logic [11:0] color;
+    } text_t;
+
+    function automatic text_t label_at(
+        input logic [255:0] line, input logic [9:0] left, top,
+        input logic [1:0] scale, input logic [11:0] color
+    );
+        return {line, length_of(line), left, top, scale, color};
+    endfunction
+
+    text_t label, label_q;
+    logic [11:0] base_rgb, base_q, base_qq, ink_q;
+    logic [9:0] x_q, y_q, text_dx, text_dy, text_gx, text_gy;
+    logic [4:0] char_offset;
+    logic [7:0] char_q;
+    logic [2:0] gx_q, gy_q;
+    logic [34:0] letter;
+    logic text_bit, text_area_q;
+
+    logic rows, in_left, in_right, line_pixel, inside_tile, tile_border;
+    logic [5:0] tile, pip;
+    logic [2:0] tile_col, tile_row;
+    logic [4:0] ox, oy;
+    logic ship_here, shot_here, win_confetti;
+    logic [11:0] confetti_color;
+    logic [4:0] sprite_col, sprite_row;
+    logic sprite_area, sprite_pixel;
+    logic [11:0] sprite_rgb;
+    logic [9:0] abs_x, abs_y, menu_y;
+    logic [10:0] blast_distance, wave_radius;
+    logic [2:0] menu_row;
+    logic visible_row;
+
+    assign rows = y >= 96 && y < 352;
+    assign in_left = rows && x >= 32 && x < 288;
+    assign in_right = rows && x >= 352 && x < 608;
+    assign tile_row = y[7:5] - 3'd3;
+    assign tile_col = x[7:5] - (in_right ? 3'd3 : 3'd1);
+    assign tile = {tile_row, tile_col};
+    assign ox = x[4:0];
+    assign oy = y[4:0];
+    assign line_pixel = ox == 0 || oy == 0;
+    assign tile_border = ox < 3 || ox > 28 || oy < 3 || oy > 28;
+    assign inside_tile = ox >= 4 && oy >= 4 && ox < 29 && oy < 29;
+    assign ship_here = in_left ? player_ships[tile] : cpu_ships[tile];
+    assign shot_here = in_left ? cpu_shots[tile] : player_shots[tile];
+    assign pip = x[9:4] - ((x < 320) ? 6'd2 : 6'd22);
+    assign abs_x = (x < 480) ? 10'd480 - x : x - 10'd480;
+    assign abs_y = (y < 224) ? 10'd224 - y : y - 10'd224;
+    assign blast_distance = {1'b0, abs_x} + {1'b0, abs_y};
+    assign wave_radius = {effect_age, 3'b000};
+
+    always_comb begin
+        if (y < 182) begin menu_row = 0; menu_y = 134; end
+        else if (y < 234) begin menu_row = 1; menu_y = 186; end
+        else if (y < 286) begin menu_row = 2; menu_y = 238; end
+        else if (y < 338) begin menu_row = 3; menu_y = 290; end
+        else begin menu_row = 4; menu_y = 342; end
+    end
+    assign visible_row = x >= 192 && x < 448 && y >= menu_y &&
+                         y < menu_y + 44 && (menu_row < 4 || secret_visible);
+
+    always_comb begin
+        sprite_area = 1'b0;
+        sprite_col = 0;
+        sprite_row = 0;
+        if (state == YETT_INTRO) begin
+            sprite_area = x >= 216 && x < 424 && y >= 104 && y < 328;
+            sprite_col = 5'((x - 10'd216) >> 3);
+            sprite_row = 5'((y - 10'd104) >> 3);
+        end else if (state == MENU || state == ARMING) begin
+            sprite_area = x >= 398 && x < 424 && y >= 246 && y < 274;
+            sprite_col = 5'(x - 10'd398);
+            sprite_row = 5'(y - 10'd246);
+        end else if (difficulty == YETT && state != CREDITS) begin
+            sprite_area = x >= 583 && x < 609 && y >= 10 && y < 38;
+            sprite_col = 5'(x - 10'd583);
+            sprite_row = 5'(y - 10'd10);
+        end
+    end
+
+    yett_sprite portrait (
+        .col(sprite_col), .row(sprite_row), .red_only(state == YETT_INTRO),
+        .opaque(sprite_pixel), .rgb(sprite_rgb)
+    );
+
+    // Each square has a different starting position and fall speed.
+    always_comb begin
+        win_confetti = 1'b0;
+        confetti_color = GOLD;
+        for (int i = 0; i < 18; i++) begin
+            logic [9:0] paper_x, paper_y;
+            paper_x = 10'(16 + (i * 71) % 600) + {7'b0, effect_age[4:2]};
+            paper_y = 10'((i * 97) % 512) + ({2'b0, effect_age} << (1 + i%2));
+            if (x >= paper_x && x < paper_x + 6 && y[8:0] >= paper_y[8:0] &&
+                {1'b0, y[8:0]} < {1'b0, paper_y[8:0]} + 5) begin
+                win_confetti = 1'b1;
+                case (i % 4)
+                    0: confetti_color = GOLD;
+                    1: confetti_color = TEAL;
+                    2: confetti_color = 12'hF7B;
+                    default: confetti_color = WHITE;
+                endcase
+            end
+        end
+    end
+
+    always_comb begin
+        base_rgb = BACK;
+        label = '0;
+        if (state == MENU || state == ARMING) begin
+            if (y >= 114 && y < 116 && x >= 160 && x < 480) base_rgb = GRID;
+            if (y < 92) label = label_at("BATTLESHIP", 162, 52, 2, WHITE);
+            else if (visible_row) begin
+                base_rgb = (menu_item == menu_row) ? 12'h257 : PANEL;
+                if (x < 197 && menu_item == menu_row) base_rgb = TEAL;
+                case (menu_row)
+                    0: label = label_at("EASY", 219, menu_y + 15, 1, WHITE);
+                    1: label = label_at("MEDIUM", 219, menu_y + 15, 1, WHITE);
+                    2: label = label_at("YETT MODE", 219, menu_y + 15, 1, WHITE);
+                    3: label = label_at("CREDITS", 219, menu_y + 15, 1, WHITE);
+                    default: label = label_at("ARM NUKE", 219, menu_y + 15, 1, GOLD);
+                endcase
+            end else if (nuke_armed && y >= 398 && y < 422)
+                label = label_at("NUKE ARMED", 241, 404, 1, GOLD);
+            else if (y >= 432)
+                label = label_at("UP / DOWN SELECT  CENTER CONFIRM", 195, 438, 0, DIM);
+        end else if (state == CREDITS) begin
             if (y >= 108 && y < 375 && x >= 84 && x < 556) base_rgb = PANEL;
             if (y < 96) label = label_at("CREDITS", 210, 49, 2, WHITE);
             else if (y < 152) label = label_at(NAME_1, 104, 128, 1, WHITE);
