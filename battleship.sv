@@ -315,8 +315,10 @@ module battleship #(
                         cpu_shots <= cpu_shots_next;
                         if (player_ships[cpu_cell]) hunt_misses <= 0;
                         else if (medium_targets == 0 && hunt_misses < 4) hunt_misses <= hunt_misses + 1'b1;
-                        if ((cpu_shots_next & player_ships) == player_ships) state <= LOSE;
-                        else state <= PLAYER_TURN;
+                        if ((cpu_shots_next & player_ships) == player_ships) begin
+                            audio_request <= LOSE1;
+                            state <= LOSE;
+                        end else state <= PLAYER_TURN;
                     end
                 end
                 YETT_FIRE: begin
