@@ -6,11 +6,14 @@ package battleship_pkg;
 
     typedef enum logic [1:0] { EASY, MEDIUM, YETT } difficulty_t;
 
-    typedef enum logic [3:0] {
+    // Keep the clip values in the same order as wav_to_mem.py.
+    typedef enum logic [4:0] {
         SILENT, BEEP, BOOM, SPLASH, YETT_START1, YETT_START2,
         YETT_LOSE1, YETT_LOSE2, VICTORY1, VICTORY2, VICTORY3, VICTORY4,
-        NUKE_ARM, NUKE1, NUKE2, NUKE3
+        NUKE_ARM, NUKE1, NUKE2, NUKE3, YETT_LOSE3, LOSE1, LOSE2
     } clip_t;
+
+    localparam integer AUDIO_SLOT_COUNT = int'(LOSE2) + 1;
 
     function automatic logic [2:0] ship_length(input logic [1:0] ship);
         case (ship)
