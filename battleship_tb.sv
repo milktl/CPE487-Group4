@@ -13,7 +13,7 @@ module tb_battleship;
     wire [1:0] led;
     wire aud_pwm;
     clip_t last_clip = SILENT;
-    int clip_starts [0:15];
+    int clip_starts [0:AUDIO_SLOT_COUNT-1];
     logic [63:0] first_layout, cpu_before, expected_targets;
     int turns;
 
@@ -31,6 +31,12 @@ module tb_battleship;
 
     always @(negedge clk) begin
         if (resetn && dut.sound.clip != last_clip) begin
+            case (dut.sound.clip)
+                YETT_LOSE2: check(last_clip == YETT_LOSE1, "Yett loss part 2 out of order");
+                YETT_LOSE3: check(last_clip == YETT_LOSE2, "Yett loss part 3 out of order");
+                LOSE2:      check(last_clip == LOSE1, "Standard loss part 2 out of order");
+                default: ;
+            endcase
             clip_starts[dut.sound.clip]++;
             last_clip = dut.sound.clip;
         end
@@ -92,8 +98,25 @@ module tb_battleship;
         repeat (3) @(negedge clk);
     endtask
 
+    task automatic expect_standard_loss(input int sequence_count);
+        // Accept one repeated player shot per turn until the CPU wins.
+        force dut.player_shots = 64'd0;
+        for (int turn = 0; turn < 64 && dut.state != LOSE; turn++) begin
+            press(4);
+            wait (dut.state == PLAYER_TURN || dut.state == LOSE);
+            @(negedge clk);
+        end
+        release dut.player_shots;
+        check(dut.state == LOSE && dut.cpu_hits == 12, "CPU did not finish the fleet");
+        wait_until_quiet();
+        check(clip_starts[LOSE1] == sequence_count && clip_starts[LOSE2] == sequence_count,
+              "Standard loss audio sequence");
+        check(clip_starts[YETT_LOSE1] == 1 && clip_starts[YETT_LOSE3] == 1,
+              "Standard loss triggered Yett loss audio");
+    endtask
+
     initial begin
-        for (int i = 0; i < 16; i++) clip_starts[i] = 0;
+        for (int i = 0; i < AUDIO_SLOT_COUNT; i++) clip_starts[i] = 0;
         repeat (12) @(negedge clk);
         resetn = 1;
         repeat (3 * PERIOD) @(negedge clk);
@@ -127,7 +150,9 @@ module tb_battleship;
             check((dut.cpu_shots & ~dut.player_ships) == 0, "Yett missed");
         end
         wait_until_quiet();
-        check(clip_starts[YETT_LOSE1] == 1 && clip_starts[YETT_LOSE2] == 1, "Yett loss audio sequence");
+        check(clip_starts[YETT_LOSE1] == 1 && clip_starts[YETT_LOSE2] == 1 &&
+              clip_starts[YETT_LOSE3] == 1, "Yett loss audio sequence");
+        check(clip_starts[LOSE1] == 0 && clip_starts[LOSE2] == 0, "Yett loss triggered standard loss audio");
         press(4);
         check(!dut.secret_visible && !dut.nuke_armed, "Nuke appeared without code");
         repeat (3) begin press(2); press(3); end
@@ -180,6 +205,7 @@ module tb_battleship;
         end
         check($countones(dut.cpu_shots ^ cpu_before) == 1 &&
               |((dut.cpu_shots ^ cpu_before) & expected_targets), "Medium ignored the adjacent targets");
+        expect_standard_loss(1);
 
         // Restart and hit the enemy ship cells to exercise an ordinary victory.
         resetn = 0;
@@ -201,6 +227,12 @@ module tb_battleship;
         check(dut.state == WIN && dut.player_hits == 12, "Ordinary victory failed");
         wait_until_quiet();
         check(clip_starts[VICTORY4] == 2, "Ordinary victory audio did not complete");
+
+        press(4);
+        press(4);
+        place_fleet(1'b0);
+        check(dut.difficulty == EASY, "Easy replay selection failed");
+        expect_standard_loss(2);
         $display("PASS: menu, fleets, controls, Easy, Medium, Yett, Nuke, and audio chains");
         $finish;
     end
