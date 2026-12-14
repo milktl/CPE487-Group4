@@ -1,8 +1,14 @@
 module board_draw #(
-    // Uppercase names and roles, up to 28 characters apiece. Blank for now.
-    parameter logic [255:0] NAME_1 = "", ROLE_1 = "",
-    parameter logic [255:0] NAME_2 = "", ROLE_2 = "",
-    parameter logic [255:0] NAME_3 = "", ROLE_3 = ""
+    // Credits use the uppercase VGA font. Each line can hold up to 30 characters.
+    parameter logic [255:0] NAME_1 = "JONATHAN BICZAK", ROLE_1 = "CONCEPT GENERATOR",
+    parameter logic [255:0] NAME_2 = "ALEXANDER BONIFACIO", ROLE_2 = "SOFTWARE DEVELOPER",
+    parameter logic [255:0] NAME_3 = "KUNAL ANTALA", ROLE_3 = "GRAPHICS DESIGNER",
+    parameter logic [255:0] ROLE_1_LINE_2 = "AUDIO ENGINEER",
+    parameter logic [255:0] ROLE_1_LINE_3 = "SPECIAL FEATURES ENGINEER",
+    parameter logic [255:0] ROLE_2_LINE_2 = "DEBUGGER",
+    parameter logic [255:0] ROLE_2_LINE_3 = "TESTING AND PLAYTESTER",
+    parameter logic [255:0] ROLE_3_LINE_2 = "PROJECT MANAGER",
+    parameter logic [255:0] ROLE_3_LINE_3 = "TEAM MASCOT"
 ) (
     input  logic clk, pix_en,
     input  logic [9:0] x, y,
@@ -104,6 +110,17 @@ module board_draw #(
         return {line, length_of(line), left, top, scale, color};
     endfunction
 
+    function automatic text_t credit_label(
+        input logic [9:0] row, top,
+        input logic [255:0] name, role_first, role_second, role_third
+    );
+        if (row < top + 10'd27) return label_at(name, 84, top + 10'd8, 1, TEAL);
+        if (row < top + 10'd46) return label_at("COMPUTER ENGINEERING 2027", 84, top + 10'd27, 1, DIM);
+        if (row < top + 10'd65) return label_at(role_first, 84, top + 10'd46, 1, WHITE);
+        if (row < top + 10'd84) return label_at(role_second, 84, top + 10'd65, 1, WHITE);
+        return label_at(role_third, 84, top + 10'd84, 1, WHITE);
+    endfunction
+
     text_t label, label_q;
     logic [11:0] base_rgb, base_q, base_qq, ink_q;
     logic [9:0] x_q, y_q, text_dx, text_dy, text_gx, text_gy;
@@ -122,7 +139,7 @@ module board_draw #(
     logic [4:0] sprite_col, sprite_row;
     logic sprite_area, sprite_pixel;
     logic [11:0] sprite_rgb;
-    logic [9:0] abs_x, abs_y, menu_y;
+    logic [9:0] abs_x, abs_y, menu_y, credit_top;
     logic [10:0] blast_distance, wave_radius;
     logic [2:0] menu_row;
     logic visible_row;
@@ -204,6 +221,7 @@ module board_draw #(
     always_comb begin
         base_rgb = BACK;
         label = '0;
+        credit_top = '0;
         if (state == MENU || state == ARMING) begin
             if (y >= 114 && y < 116 && x >= 160 && x < 480) base_rgb = GRID;
             if (y < 92) label = label_at("BATTLESHIP", 162, 52, 2, WHITE);
@@ -222,15 +240,22 @@ module board_draw #(
             else if (y >= 432)
                 label = label_at("UP / DOWN SELECT  CENTER CONFIRM", 195, 438, 0, DIM);
         end else if (state == CREDITS) begin
-            if (y >= 108 && y < 375 && x >= 84 && x < 556) base_rgb = PANEL;
-            if (y < 96) label = label_at("CREDITS", 210, 49, 2, WHITE);
-            else if (y < 152) label = label_at(NAME_1, 104, 128, 1, WHITE);
-            else if (y < 197) label = label_at(ROLE_1, 104, 153, 0, DIM);
-            else if (y < 233) label = label_at(NAME_2, 104, 208, 1, WHITE);
-            else if (y < 277) label = label_at(ROLE_2, 104, 233, 0, DIM);
-            else if (y < 312) label = label_at(NAME_3, 104, 288, 1, WHITE);
-            else if (y < 375) label = label_at(ROLE_3, 104, 313, 0, DIM);
-            else label = label_at("CENTER / LEFT BACK", 251, 420, 0, TEAL);
+            if (y < 75) label = label_at("CREDITS", 214, 24, 2, WHITE);
+            else if (y >= 417) label = label_at("CENTER / LEFT BACK", 179, 436, 1, TEAL);
+            else begin
+                if (y < 189) begin
+                    credit_top = 75;
+                    label = credit_label(y, credit_top, NAME_1, ROLE_1, ROLE_1_LINE_2, ROLE_1_LINE_3);
+                end else if (y < 303) begin
+                    credit_top = 189;
+                    label = credit_label(y, credit_top, NAME_2, ROLE_2, ROLE_2_LINE_2, ROLE_2_LINE_3);
+                end else begin
+                    credit_top = 303;
+                    label = credit_label(y, credit_top, NAME_3, ROLE_3, ROLE_3_LINE_2, ROLE_3_LINE_3);
+                end
+                if (y < credit_top + 10'd106 && x >= 64 && x < 576)
+                    base_rgb = (x < 68) ? TEAL : PANEL;
+            end
         end else if (state == YETT_INTRO) begin
             base_rgb = (y[4:3] == 0) ? 12'h100 : 12'h200;
             if (x >= 205 && x < 435 && y >= 90 && y < 342) base_rgb = 12'h100;
